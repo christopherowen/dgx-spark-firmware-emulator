@@ -58,8 +58,10 @@ void memory_probe(void) {
 #ifdef SECURE_PROBE
     u64 *tx = (u64 *)0x94140000, *rx = (u64 *)0x94141000;
     simple(0xc4000066, (u64)tx, (u64)rx, 1, OK, 0);
+    /* The board's partition manager tells Standalone MM that retrieve is not supported, and so does
+     * this monitor; it serves the call all the same, which is what this probe goes on to check. */
     u64 features[8] = {0x84000064, 0xc4000074, 2, 0, 0, 0, 0, 0};
-    invoke(features); REQUIRE(features[0] == OK && features[2] == 2);
+    invoke(features); REQUIRE(features[0] == ERROR && features[2] == 0xffffffffUL);
     u64 r[8] = {0x8400006b, 0, 0, 0, 0, 0, 0, 0};
     invoke(r);
     for (;;) {

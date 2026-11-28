@@ -66,7 +66,8 @@ def latency_flags(write_us, erase_us=None):
 def build_monitor(policy="armed", write_us=0, erase_us=None, nor_size=0x2000000,
                   nor_offset=0x3000000, trace=False, accept_mmap_notify=False,
                   gwdt_timeout_ms=None, ram_top=None, rtc_base=None, code_offset=None,
-                  code_size=None, program_model="page", cpus=1, ffa_ec=False):
+                  code_size=None, program_model="page", cpus=1, ffa_ec=False,
+                  mm_memory=None):
     if policy not in POLICIES:
         raise ValueError(f"unknown flash policy: {policy}")
     if nor_size not in NOR_SIZES:
@@ -129,6 +130,15 @@ def build_monitor(policy="armed", write_us=0, erase_us=None, nor_size=0x2000000,
     if ffa_ec:
         flags = flags + ["-DSPARK_FFA_EC=1"]
         suffix = suffix + "-ffa-ec"
+    if mm_memory is not None and mm_memory != 0x6a0000:
+        # What Standalone MM's entry point is told its memory is, in bytes. The default, 0x6a0000,
+        # is what the board's partition manager gives it: every driver image lands where it does on
+        # the board, with the memory ending where the manifest's page tables begin. 0x680000 was the
+        # lab's original value, and puts them all 0x20000 lower.
+        if not 0x1000 <= mm_memory <= 0x1000000 or mm_memory % 0x1000:
+            raise ValueError("mm_memory must be a whole number of pages, at most 16 MiB")
+        flags = flags + [f"-DSPARK_MM_MEM_SIZE={int(mm_memory):#x}UL"]
+        suffix = suffix + f"-mm{int(mm_memory):#x}"
     output = ROOT / "build" / "monitor-{0}".format(suffix)
     if output.resolve() != output:
         raise ValueError("monitor build directory must not traverse symlinks")
@@ -174,7 +184,11 @@ if __name__ == "__main__":
                         help="modeled program latency in microseconds (default 0)")
     parser.add_argument("--erase-us", type=int, default=None,
                         help="modeled erase latency in microseconds (default: same as --write-us)")
+    parser.add_argument("--mm-memory", type=lambda v: int(v, 0), default=None,
+                        help="bytes of memory Standalone MM's entry point is told it has "
+                             "(default 0x6a0000, as the board gives it; 0x680000 was the lab's original)")
     args = parser.parse_args()
     print(build_monitor(args.flash_policy, args.write_us, args.erase_us,
                         args.nor_size, args.nor_offset, args.flash_trace,
-                        args.accept_mmap_notify, args.gwdt_timeout_ms, ffa_ec=args.ffa_ec))
+                        args.accept_mmap_notify, args.gwdt_timeout_ms, ffa_ec=args.ffa_ec,
+                        mm_memory=args.mm_memory))

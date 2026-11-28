@@ -6,7 +6,18 @@ LLD and LLVM objcopy into ignored `build/monitor/`.
 
 The monitor starts at EL3, boots the unchanged Spark Standalone MM package at
 `0x93a40000` in S-EL1, and then enters unchanged Spark UEFI at `0x80800000` in
-NS-EL2. A small S-EL2 dispatcher receives MM's HVC calls. EL3 switches between
+NS-EL2.
+
+The monitor tells Standalone MM's entry point that it has `0x6a0000` bytes of
+memory, which is what the board's partition manager gives it: the memory ends
+where the manifest's page tables begin, at `0x940e0000`, and every driver image
+lands where it does on the board (the flash module at `0x9409f000`, Nvram at
+`0x93f34000`, the crypto module at `0x940ca000`). The lab's original value,
+`0x680000`, put them all `0x20000` lower; `tools/build_monitor.py --mm-memory
+0x680000` builds that again. One thing the board shows is not modelled yet:
+its tables also map `0x94100000` and `0x94240000`.
+
+A small S-EL2 dispatcher receives MM's HVC calls. EL3 switches between
 the suspended secure dispatcher and UEFI for MM direct messages. General,
 FP/SIMD, translation and basic EL1/EL2 context are saved per world, including the
 optional TCR2, stage-1 PIR/PIRE0 and HCRX state. This QEMU model keeps one copy
@@ -31,6 +42,19 @@ See [MM sharing and firmware buffer checks](../docs/mm-sharing.md) for the
 supported wire format and the unchanged firmware's fixed-buffer restriction.
 Unsupported calls return errors. This is a compatibility subset, not an FF-A
 conformance implementation or a replacement for production Hafnium/TF-A.
+
+To Standalone MM, `FFA_FEATURES` answers as the board's partition manager
+does: direct requests of both kinds and direct response 2, the RX/TX map
+(4 KiB buffers) and RX release, partition info, message wait and run, memory
+share in its 32-bit form, relinquish and `FFA_MSG_SEND2` are supported;
+everything else is refused with `FFA_NOT_SUPPORTED` in `w2` alone. Memory
+retrieve and reclaim are still served to the synthetic secure guest of the
+integration test, which is told, as on the board, that they are not
+supported.
+
+A diagnostic build (`--flash-trace`) also logs each message the normal world
+relays to Standalone MM as one `MM-IN` line: the handler's GUID, the first
+0x100 bytes of the message, and its length.
 
 PSCI_FEATURES advertises the implemented SMCCC_VERSION call, which returns
 exactly SMCCC 1.2 (`0x00010002`), so Linux can enable its register conduit.

@@ -321,6 +321,15 @@ static void code_from_flash(void) {
 #endif
 }
 
+/* What Standalone MM's entry point is told its memory is, in bytes: the extent its core then serves
+ * its drivers and its pool from, above the package's first page. The board's partition manager gives
+ * it 0x6a0000, which ends the memory where the manifest's page tables begin, so every driver image
+ * lands where it does on the board. The lab's original value, 0x680000, put them all 0x20000 lower;
+ * build_monitor.py's mm_memory selects it again. */
+#ifndef SPARK_MM_MEM_SIZE
+#define SPARK_MM_MEM_SIZE 0x6a0000UL
+#endif
+
 void boot(void) {
 #ifdef SPARK_NOR_POLICY_OPEN
     nor_set_policy_armed(0);
@@ -353,7 +362,7 @@ void boot(void) {
     WRITE(SP_EL1, 0x93c00000);
     WRITE(ELR_EL3, 0x93a42000);
     WRITE(SPSR_EL3, 0x3c5);
-    enter(0, 0x680000);
+    enter(0, SPARK_MM_MEM_SIZE);
 }
 /* Registers the secure world answers but does not implement. Keyed by the instruction with its
  * read/write bit and its target register removed, so a write and a later read of the same register
@@ -434,6 +443,36 @@ static void sysreg_access(u64 *r, u64 esr) {
     hex(esr);
     console_puts("\n");
 }
+
+/* Diagnostic builds: one line for each message the normal world relays to Standalone MM. An MM
+ * communicate is a GUID, a length, and the message, which for Standalone MM begins with the GUID of
+ * the handler it is for. The handler's GUID, the length and the first 0x100 bytes of the message are
+ * printed, so that a boot's messages can be read back from the log and sent again by a lab client. */
+#ifdef MONITOR_TRACE
+static void mm_log(const u64 *r) {
+    const unsigned char *m = (const unsigned char *)r[5];
+    unsigned long length;
+    int shown;
+    if (!guest_buffer(r[5], 24))
+        return;
+    length = *(const unsigned long *)(m + 16);
+    if (!guest_buffer(r[5] + 24, length))
+        return;
+    shown = length < 0x100 ? (int)length : 0x100;
+    console_puts("\nMM-IN ");
+    for (int i = 0; i < 16; i++) {             /* the header's GUID: the handler the message is for */
+        char h[3] = {"0123456789abcdef"[m[i] >> 4], "0123456789abcdef"[m[i] & 15], 0};
+        console_puts(h);
+    }
+    console_puts(" ");
+    for (int i = 0; i < shown; i++) {
+        char h[3] = {"0123456789abcdef"[m[24 + i] >> 4], "0123456789abcdef"[m[24 + i] & 15], 0};
+        console_puts(h);
+    }
+    console_puts(" len=");
+    hex(length);
+}
+#endif
 
 static void logcall(u64 *r, u64 level, u64 esr) {
     console_puts("\nMON: EL");
@@ -908,6 +947,32 @@ void handle(u64 *r, u64 level) {
     if (fid == 0x84000064) {
         u32 feature = r[1];
         int retrieve = feature == 0x84000074 || feature == 0xc4000074;
+        if (!ns) {
+            /* As the board's partition manager answers Standalone MM: these eleven are supported, direct
+             * requests among them, and everything else is refused with the code in w2 alone. The memory
+             * retrieve and reclaim this monitor serves to a secure caller are not among them: on the
+             * board Standalone MM is told they are not supported. */
+            int board = feature == DIRECT_REQ || feature == 0x8400006f ||   /* direct request, both forms */
+                        feature == 0xc400008d || feature == 0x8400008d ||   /* direct request 2 */
+                        feature == 0xc400008e || feature == 0x8400008e ||   /* direct response 2 */
+                        feature == 0xc4000066 || feature == 0x84000066 ||   /* RX/TX map */
+                        feature == 0x84000065 || feature == 0xc4000065 ||   /* RX release */
+                        feature == 0x84000068 || feature == 0xc4000068 ||   /* partition info */
+                        feature == 0x8400006b || feature == 0x8400006d ||   /* message wait; message run */
+                        feature == 0x84000073 || feature == 0x84000076 ||   /* memory share, 32-bit; relinquish */
+                        feature == 0x84000086 || feature == 0xc4000086;    /* message send 2 */
+            if (!board) {
+                unsupported(r);
+                r[2] = 0xffffffffUL;
+            } else if (r[2] || r[3] || r[4] || r[5] || r[6] || r[7])
+                ffa_error(r, FFA_INVALID_PARAMETERS);
+            else {
+                success(r);
+                if (feature == 0xc4000066 || feature == 0x84000066)
+                    r[2] = 1UL << 16; /* 4 KiB minimum and maximum, as the board answers. */
+            }
+            return;
+        }
         if (ns ? (feature != 0x84000073 && feature != 0xc4000073 && feature != 0x84000077)
                : (!retrieve && feature != 0x84000076 && feature != 0x84000073 && feature != 0x84000077))
             unsupported(r);
@@ -1147,6 +1212,7 @@ void handle(u64 *r, u64 level) {
         save(&nonsecure_context, r);
         ns_pending = 1;
 #ifdef MONITOR_TRACE
+        mm_log(r);
         pending_direct = r[1];
 #endif
         copy(sp_hvc_frame, r, 8);
